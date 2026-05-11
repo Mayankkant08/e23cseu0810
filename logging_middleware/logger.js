@@ -1,124 +1,104 @@
 /**
  * Logging Middleware — Campus Notification Platform
- * =====================================================
- * A reusable structured logging middleware built on Winston.
- * 
- * Features:
- *  - Structured JSON log format with timestamp, level, message, and metadata
- *  - Colourised console output for development
- *  - File transports: separate error.log and combined.log
- *  - HTTP request logger middleware (Express-compatible)
- *  - Enforces use of this logger instead of console.log / built-in loggers
- * 
+ * ====================================================
+ * Reusable Log function that posts structured log entries
+ * to the Affordmed evaluation log API on every call.
+ *
+ * Signature: Log(stack, level, package, message)
+ *
+ * Valid values:
+ *   stack:   "backend" | "frontend"
+ *   level:   "debug" | "info" | "warn" | "error" | "fatal"
+ *   package (backend):  "cache" | "controller" | "cron_job" | "db" |
+ *                       "domain" | "handler" | "repository" | "route" | "service"
+ *   package (frontend): "api" | "component" | "hook" | "page" | "state" | "style"
+ *   package (shared):   "auth" | "config" | "middleware" | "utils"
+ *
  * Usage:
- *   const logger = require('./logger');
- *   logger.info('Server started', { port: 3000 });
- *   logger.warn('Cache miss', { key: 'notif:student:42' });
- *   logger.error('DB query failed', { query, error: err.message });
- * 
- *   // As Express middleware:
- *   app.use(logger.requestMiddleware);
+ *   const { Log } = require('./logger');
+ *   await Log("backend", "info", "handler", "Fetched notifications for student 1042");
  */
 
-const winston = require('winston');
-const path    = require('path');
-const fs      = require('fs');
+'use strict';
 
-// ─── Ensure logs directory exists ────────────────────────────────────────────
-const LOGS_DIR = path.join(__dirname, 'logs');
-if (!fs.existsSync(LOGS_DIR)) fs.mkdirSync(LOGS_DIR, { recursive: true });
+require('dotenv').config();
+const axios = require('axios');
 
-// ─── Custom format ────────────────────────────────────────────────────────────
-const { combine, timestamp, printf, colorize, errors, json } = winston.format;
+const LOG_API_URL = 'http://4.224.186.213/evaluation-service/logs';
+
+const VALID_STACKS   = new Set(['backend', 'frontend']);
+const VALID_LEVELS   = new Set(['debug', 'info', 'warn', 'error', 'fatal']);
+const VALID_PACKAGES = new Set([
+  // backend
+  'cache', 'controller', 'cron_job', 'db', 'domain',
+  'handler', 'repository', 'route', 'service',
+  // frontend
+  'api', 'component', 'hook', 'page', 'state', 'style',
+  // shared
+  'auth', 'config', 'middleware', 'utils',
+]);
 
 /**
- * Human-readable format for console:
- * [2026-05-11 12:00:00] [INFO] Message | { meta }
+ * Posts a log entry to the evaluation log API.
+ *
+ * @param {string} stack   - "backend" or "frontend"
+ * @param {string} level   - "debug" | "info" | "warn" | "error" | "fatal"
+ * @param {string} pkg     - Package name (see valid values above)
+ * @param {string} message - Descriptive log message
+ * @returns {Promise<{logID: string, message: string} | null>}
  */
-const consoleFormat = printf(({ level, message, timestamp, stack, ...meta }) => {
-  const metaStr = Object.keys(meta).length
-    ? ` | ${JSON.stringify(meta)}`
-    : '';
-  return `[${timestamp}] [${level.toUpperCase().padEnd(5)}] ${stack || message}${metaStr}`;
-});
+async function Log(stack, level, pkg, message) {
+  // ── Validate inputs ──────────────────────────────────────────────────────
+  if (!VALID_STACKS.has(stack)) {
+    process.stderr.write(`[Logger] Invalid stack: "${stack}". Must be one of: ${[...VALID_STACKS].join(', ')}\n`);
+    return null;
+  }
+  if (!VALID_LEVELS.has(level)) {
+    process.stderr.write(`[Logger] Invalid level: "${level}". Must be one of: ${[...VALID_LEVELS].join(', ')}\n`);
+    return null;
+  }
+  if (!VALID_PACKAGES.has(pkg)) {
+    process.stderr.write(`[Logger] Invalid package: "${pkg}". See docs for valid package names.\n`);
+    return null;
+  }
 
-/**
- * JSON format for log files (machine-readable, easy to parse/ship to ELK etc.)
- */
-const fileFormat = combine(
-  timestamp({ format: 'YYYY-MM-DD HH:mm:ss' }),
-  errors({ stack: true }),
-  json()
-);
+  const token = process.env.API_KEY;
+  if (!token) {
+    process.stderr.write('[Logger] API_KEY not set in environment. Cannot post log.\n');
+    return null;
+  }
 
-// ─── Create Logger ────────────────────────────────────────────────────────────
-const logger = winston.createLogger({
-  level: process.env.LOG_LEVEL || 'info',
+  // ── Print to stdout for local visibility ──────────────────────────────────
+  const ts = new Date().toISOString();
+  process.stdout.write(`[${ts}] [${level.toUpperCase().padEnd(5)}] [${stack}/${pkg}] ${message}\n`);
 
-  transports: [
-    // Console — colourised, human-readable
-    new winston.transports.Console({
-      format: combine(
-        colorize({ all: true }),
-        timestamp({ format: 'YYYY-MM-DD HH:mm:ss' }),
-        errors({ stack: true }),
-        consoleFormat
-      ),
-    }),
+  // ── POST to evaluation log API ────────────────────────────────────────────
+  try {
+    const response = await axios.post(
+      LOG_API_URL,
+      { stack, level, package: pkg, message },
+      {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        timeout: 8000,
+      }
+    );
+    return response.data; // { logID, message }
+  } catch (err) {
+    const status = err.response?.status;
+    const detail = err.response?.data?.message || err.message;
+    process.stderr.write(`[Logger] Failed to post log to API (${status}): ${detail}\n`);
+    return null;
+  }
+}
 
-    // File — all levels (JSON)
-    new winston.transports.File({
-      filename: path.join(LOGS_DIR, 'combined.log'),
-      format:   fileFormat,
-      maxsize:  10 * 1024 * 1024, // 10 MB rotation
-      maxFiles: 5,
-    }),
+// ── Convenience wrappers ─────────────────────────────────────────────────────
+const debug = (pkg, msg) => Log('backend', 'debug', pkg, msg);
+const info  = (pkg, msg) => Log('backend', 'info',  pkg, msg);
+const warn  = (pkg, msg) => Log('backend', 'warn',  pkg, msg);
+const error = (pkg, msg) => Log('backend', 'error', pkg, msg);
+const fatal = (pkg, msg) => Log('backend', 'fatal', pkg, msg);
 
-    // File — errors only (JSON)
-    new winston.transports.File({
-      filename: path.join(LOGS_DIR, 'error.log'),
-      level:    'error',
-      format:   fileFormat,
-      maxsize:  5 * 1024 * 1024,
-      maxFiles: 3,
-    }),
-  ],
-
-  // Prevent process crash on unhandled logger errors
-  exitOnError: false,
-});
-
-// ─── HTTP Request Logger Middleware (Express) ─────────────────────────────────
-/**
- * Attach to Express app with:
- *   app.use(logger.requestMiddleware);
- */
-logger.requestMiddleware = function (req, res, next) {
-  const start = Date.now();
-
-  res.on('finish', () => {
-    const duration = Date.now() - start;
-    const level    = res.statusCode >= 500 ? 'error'
-                   : res.statusCode >= 400 ? 'warn'
-                   : 'info';
-
-    logger[level]('HTTP Request', {
-      method:     req.method,
-      url:        req.originalUrl || req.url,
-      statusCode: res.statusCode,
-      duration:   `${duration}ms`,
-      ip:         req.ip || req.socket?.remoteAddress,
-      userAgent:  req.headers['user-agent'],
-    });
-  });
-
-  next();
-};
-
-// ─── Utility: log and throw (for critical errors) ─────────────────────────────
-logger.fatal = function (message, meta = {}) {
-  logger.error(message, { ...meta, fatal: true });
-  throw new Error(message);
-};
-
-module.exports = logger;
+module.exports = { Log, debug, info, warn, error, fatal };

@@ -1,26 +1,32 @@
 /**
- * Test script to verify the logging middleware works correctly.
+ * test-logger.js
+ * Verify the logging middleware calls the evaluation API correctly.
  * Run: node test-logger.js
  */
-const logger = require('./logger');
 
-logger.info('Logging middleware initialised successfully');
-logger.info('Student fetched notifications', { studentId: 1042, count: 15 });
-logger.warn('Cache miss — falling back to DB', { key: 'notif:student:1042:page:1' });
-logger.error('Email delivery failed', { studentId: 205, attempt: 3, error: 'SMTP timeout' });
-logger.debug('Priority score computed', { notificationId: 'abc-123', score: 2.7215, type: 'Placement' });
+require('dotenv').config();
+const { Log, info, warn, error } = require('./logger');
 
-// HTTP middleware demo (simulated)
-const mockReq = {
-  method: 'GET',
-  originalUrl: '/api/v1/notifications?page=1&limit=20',
-  ip: '127.0.0.1',
-  headers: { 'user-agent': 'Mozilla/5.0' },
-};
-const mockRes = {
-  statusCode: 200,
-  on(event, cb) { if (event === 'finish') cb(); },
-};
-logger.requestMiddleware(mockReq, mockRes, () => {});
+async function runTests() {
+  console.log('Testing logging middleware — API calls to evaluation server...\n');
 
-console.log('\nCheck logs/ directory for combined.log and error.log output.');
+  // Test 1: info log from handler
+  let result = await Log('backend', 'info', 'handler', 'Logging middleware test started');
+  console.log('Test 1 result:', result);
+
+  // Test 2: warn from middleware
+  result = await warn('middleware', 'Cache miss — falling back to database query');
+  console.log('Test 2 result:', result);
+
+  // Test 3: error from db
+  result = await error('db', 'Database connection timeout after 5000ms');
+  console.log('Test 3 result:', result);
+
+  // Test 4: info from route
+  result = await info('handler', 'GET /notifications called for student e23cseu0810');
+  console.log('Test 4 result:', result);
+
+  console.log('\nAll tests complete. Check logIDs above to confirm API receipt.');
+}
+
+runTests().catch(console.error);

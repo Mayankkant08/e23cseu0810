@@ -1,9 +1,8 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Box, Typography, FormControl, InputLabel, Select, MenuItem,
-  Button, CircularProgress, Alert, Snackbar, Slider, Stack,
-  Chip, Divider, Skeleton, Tooltip, InputAdornment, TextField,
-  Paper, Grid,
+  Button, Alert, Snackbar, Slider, Stack, Chip, Divider,
+  Skeleton, Tooltip, Paper, Grid,
 } from '@mui/material';
 import StarIcon from '@mui/icons-material/Star';
 import WorkIcon from '@mui/icons-material/Work';
@@ -14,12 +13,12 @@ import EmojiObjectsIcon from '@mui/icons-material/EmojiObjects';
 import { fetchNotifications } from '../services/api';
 import NotificationCard from '../components/NotificationCard';
 import { getTopN, normaliseNotification, WEIGHTS } from '../utils/priorityScore';
+import { logInfo, logWarn, logError } from '../utils/logger';
 
-const TYPES = ['All', 'Placement', 'Result', 'Event'];
-
+const TYPES       = ['All', 'Placement', 'Result', 'Event'];
 const TYPE_COLORS = { Placement: '#FFB347', Result: '#00D9A3', Event: '#38BDF8' };
+const READ_KEY    = 'campus_read_ids';
 
-const READ_KEY = 'campus_read_ids';
 function getReadSet() {
   try { return new Set(JSON.parse(localStorage.getItem(READ_KEY) || '[]')); }
   catch { return new Set(); }
@@ -36,39 +35,40 @@ export default function PriorityInbox({ onUnreadChange }) {
   const [topN, setTopN]                         = useState(10);
   const [typeFilter, setTypeFilter]             = useState('All');
   const [readIds, setReadIds]                   = useState(getReadSet);
-  const abortRef = useRef(null);
 
-  // Fetch ALL notifications (no pagination, large limit)
   const load = useCallback(async () => {
-    if (abortRef.current) abortRef.current.abort();
-    abortRef.current = new AbortController();
     setLoading(true);
     setError('');
+    logInfo('page', 'Priority Inbox — loading notifications for priority ranking');
+
     try {
-      // Fetch a large batch to compute priority across all
-      const data = await fetchNotifications({ page: 1, limit: 100 });
-      const raw  = data.notifications || [];
+      const data   = await fetchNotifications({ page: 1, limit: 100 });
+      const raw    = data.notifications || [];
       const normed = raw.map(normaliseNotification);
       setAllNotifications(normed);
+      logInfo('page', `Priority Inbox loaded ${normed.length} notifications for ranking`);
     } catch (err) {
-      if (err.name === 'AbortError') return;
+      logError('page', `Priority Inbox failed to load notifications: ${err.message}`);
       setError(err.message || 'Failed to load notifications.');
     } finally {
       setLoading(false);
     }
   }, []);
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    logInfo('page', 'Priority Inbox page mounted');
+    load();
+    return () => { logInfo('page', 'Priority Inbox page unmounted'); };
+  }, []);
 
-  // Compute top-N whenever inputs change
   const prioritized = React.useMemo(() => {
     let pool = allNotifications;
-    if (typeFilter !== 'All') {
-      pool = pool.filter(n => n.type === typeFilter);
-    }
+    if (typeFilter !== 'All') pool = pool.filter(n => n.type === typeFilter);
     const currentRead = getReadSet();
-    const withRead = pool.map(n => ({ ...n, isRead: currentRead.has(n.id) }));
-    return getTopN(withRead, topN);
+    const withRead    = pool.map(n => ({ ...n, isRead: currentRead.has(n.id) }));
+    const result      = getTopN(withRead, topN);
+    logInfo('hook', `Priority score computed — top ${result.length} from ${pool.length} (filter: ${typeFilter})`);
+    return result;
   }, [allNotifications, topN, typeFilter, readIds]);
 
   const handleMarkRead = useCallback((id) => {
@@ -77,11 +77,21 @@ export default function PriorityInbox({ onUnreadChange }) {
     setReadIds(updated);
     saveReadSet(updated);
     setSnackbar('Marked as read');
+    logInfo('component', `Priority notification ${id} marked as read`);
   }, [readIds]);
+
+  const handleSliderChange = (_, v) => {
+    logInfo('component', `Priority Inbox top-N changed to ${v}`);
+    setTopN(v);
+  };
+
+  const handleTypeChange = (e) => {
+    logInfo('component', `Priority Inbox type filter changed to: ${e.target.value}`);
+    setTypeFilter(e.target.value);
+  };
 
   const unreadInTop = prioritized.filter(n => !n.isRead).length;
 
-  // Summary stats
   const typeBreakdown = React.useMemo(() => {
     const counts = { Placement: 0, Result: 0, Event: 0 };
     prioritized.forEach(n => { if (counts[n.type] != null) counts[n.type]++; });
@@ -90,18 +100,13 @@ export default function PriorityInbox({ onUnreadChange }) {
 
   return (
     <Box sx={{ maxWidth: 850, mx: 'auto', px: { xs: 2, sm: 3 }, py: { xs: 2, sm: 3 } }}>
-
-      {/* Page Header */}
       <Box sx={{ mb: 3 }}>
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 0.5 }}>
           <StarIcon sx={{ color: '#FFB347', fontSize: 28 }} />
           <Typography variant="h5" sx={{ fontWeight: 700 }}>Priority Inbox</Typography>
           {unreadInTop > 0 && (
-            <Chip
-              label={`${unreadInTop} unread`}
-              size="small"
-              sx={{ background: 'rgba(255,179,71,0.2)', color: '#FFB347', fontWeight: 600 }}
-            />
+            <Chip label={`${unreadInTop} unread`} size="small"
+              sx={{ background: 'rgba(255,179,71,0.2)', color: '#FFB347', fontWeight: 600 }} />
           )}
         </Box>
         <Typography variant="body2">
@@ -110,16 +115,9 @@ export default function PriorityInbox({ onUnreadChange }) {
       </Box>
 
       {/* Controls Panel */}
-      <Paper
-        elevation={0}
-        sx={{
-          mb: 3, p: 2.5, borderRadius: 2,
-          background: 'rgba(18,18,42,0.7)',
-          border: '1px solid rgba(108,99,255,0.15)',
-        }}
-      >
+      <Paper elevation={0} sx={{ mb: 3, p: 2.5, borderRadius: 2,
+        background: 'rgba(18,18,42,0.7)', border: '1px solid rgba(108,99,255,0.15)' }}>
         <Grid container spacing={3} alignItems="center">
-          {/* N Slider */}
           <Grid item xs={12} sm={6}>
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
               <EmojiObjectsIcon sx={{ fontSize: 18, color: 'primary.main' }} />
@@ -127,80 +125,41 @@ export default function PriorityInbox({ onUnreadChange }) {
                 Show top <Box component="span" sx={{ color: 'primary.light' }}>{topN}</Box> notifications
               </Typography>
             </Box>
-            <Slider
-              id="slider-top-n"
-              value={topN}
-              min={5}
-              max={50}
-              step={5}
-              marks={[
-                { value: 5,  label: '5'  },
-                { value: 10, label: '10' },
-                { value: 20, label: '20' },
-                { value: 50, label: '50' },
-              ]}
-              onChange={(_, v) => setTopN(v)}
-              sx={{
-                color: 'primary.main',
-                '& .MuiSlider-mark': { background: 'rgba(108,99,255,0.3)' },
-                '& .MuiSlider-markLabel': { fontSize: '0.7rem' },
-              }}
-            />
+            <Slider id="slider-top-n" value={topN} min={5} max={50} step={5}
+              marks={[{ value: 5, label: '5' }, { value: 10, label: '10' }, { value: 20, label: '20' }, { value: 50, label: '50' }]}
+              onChange={handleSliderChange}
+              sx={{ color: 'primary.main', '& .MuiSlider-markLabel': { fontSize: '0.7rem' } }} />
           </Grid>
-
-          {/* Type Filter */}
           <Grid item xs={12} sm={3}>
             <FormControl size="small" fullWidth>
               <InputLabel id="priority-type-label">Filter Type</InputLabel>
-              <Select
-                labelId="priority-type-label"
-                id="select-priority-type"
-                value={typeFilter}
-                label="Filter Type"
-                onChange={e => setTypeFilter(e.target.value)}
-              >
+              <Select labelId="priority-type-label" id="select-priority-type"
+                value={typeFilter} label="Filter Type" onChange={handleTypeChange}>
                 {TYPES.map(t => <MenuItem key={t} value={t}>{t}</MenuItem>)}
               </Select>
             </FormControl>
           </Grid>
-
-          {/* Refresh */}
           <Grid item xs={12} sm={3}>
-            <Button
-              id="btn-priority-refresh"
-              variant="contained"
-              fullWidth
-              startIcon={<RefreshIcon />}
-              onClick={load}
-              disabled={loading}
-            >
+            <Button id="btn-priority-refresh" variant="contained" fullWidth
+              startIcon={<RefreshIcon />} onClick={load} disabled={loading}>
               Refresh
             </Button>
           </Grid>
         </Grid>
 
-        {/* Priority Weight Legend */}
         <Divider sx={{ my: 2, borderColor: 'divider' }} />
         <Box sx={{ display: 'flex', gap: 2, flexWrap: 'wrap', alignItems: 'center' }}>
           <Typography variant="caption" sx={{ color: 'text.secondary' }}>Weight:</Typography>
           {Object.entries(WEIGHTS).map(([type, w]) => (
             <Tooltip key={type} title={`Score = ${w} × (1 / (1 + hoursAgo))`} arrow>
-              <Chip
-                size="small"
-                icon={
-                  type === 'Placement' ? <WorkIcon sx={{ fontSize: 14 }} /> :
-                  type === 'Result'    ? <AssessmentIcon sx={{ fontSize: 14 }} /> :
-                  <EmojiEventsIcon sx={{ fontSize: 14 }} />
-                }
+              <Chip size="small"
+                icon={type === 'Placement' ? <WorkIcon sx={{ fontSize: 14 }} /> :
+                      type === 'Result'    ? <AssessmentIcon sx={{ fontSize: 14 }} /> :
+                      <EmojiEventsIcon sx={{ fontSize: 14 }} />}
                 label={`${type} ×${w}`}
-                sx={{
-                  background: `${TYPE_COLORS[type]}18`,
-                  color: TYPE_COLORS[type],
+                sx={{ background: `${TYPE_COLORS[type]}18`, color: TYPE_COLORS[type],
                   border: `1px solid ${TYPE_COLORS[type]}44`,
-                  '& .MuiChip-icon': { color: TYPE_COLORS[type] },
-                  fontWeight: 600,
-                }}
-              />
+                  '& .MuiChip-icon': { color: TYPE_COLORS[type] }, fontWeight: 600 }} />
             </Tooltip>
           ))}
           <Typography variant="caption" sx={{ color: 'text.secondary', ml: 'auto' }}>
@@ -209,33 +168,19 @@ export default function PriorityInbox({ onUnreadChange }) {
         </Box>
       </Paper>
 
-      {/* Type Breakdown */}
+      {/* Type breakdown */}
       {!loading && prioritized.length > 0 && (
         <Box sx={{ display: 'flex', gap: 1.5, mb: 2.5, flexWrap: 'wrap' }}>
           {Object.entries(typeBreakdown).map(([type, count]) => count > 0 && (
-            <Chip
-              key={type}
-              size="small"
-              label={`${count} ${type}`}
-              sx={{
-                background: `${TYPE_COLORS[type]}15`,
-                color: TYPE_COLORS[type],
-                border: `1px solid ${TYPE_COLORS[type]}33`,
-                fontWeight: 600,
-              }}
-            />
+            <Chip key={type} size="small" label={`${count} ${type}`}
+              sx={{ background: `${TYPE_COLORS[type]}15`, color: TYPE_COLORS[type],
+                border: `1px solid ${TYPE_COLORS[type]}33`, fontWeight: 600 }} />
           ))}
         </Box>
       )}
 
-      {/* Error */}
-      {error && (
-        <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError('')}>
-          {error}
-        </Alert>
-      )}
+      {error && <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError('')}>{error}</Alert>}
 
-      {/* Notifications List */}
       {loading ? (
         <Stack spacing={1.5}>
           {Array.from({ length: 5 }).map((_, i) => (
@@ -249,42 +194,23 @@ export default function PriorityInbox({ onUnreadChange }) {
           <Typography variant="body2" sx={{ mt: 0.5 }}>Try adjusting the filter or increasing N.</Typography>
         </Box>
       ) : (
-        <>
-          {prioritized.map((n, idx) => (
-            <Box key={n.id} sx={{ position: 'relative' }}>
-              {/* Rank badge */}
-              <Box
-                sx={{
-                  position: 'absolute', top: 12, right: -8, zIndex: 1,
-                  width: 24, height: 24, borderRadius: '50%',
-                  background: idx < 3
-                    ? 'linear-gradient(135deg, #FFB347, #FF6584)'
-                    : 'rgba(108,99,255,0.25)',
-                  display: 'flex', alignItems: 'center', justifyContent: 'center',
-                  fontSize: '0.65rem', fontWeight: 800, color: '#fff',
-                  boxShadow: idx < 3 ? '0 2px 8px rgba(255,179,71,0.4)' : 'none',
-                }}
-              >
-                {idx + 1}
-              </Box>
-              <NotificationCard
-                notification={n}
-                onMarkRead={handleMarkRead}
-                showScore
-              />
+        prioritized.map((n, idx) => (
+          <Box key={n.id} sx={{ position: 'relative' }}>
+            <Box sx={{ position: 'absolute', top: 12, right: -8, zIndex: 1,
+              width: 24, height: 24, borderRadius: '50%',
+              background: idx < 3 ? 'linear-gradient(135deg, #FFB347, #FF6584)' : 'rgba(108,99,255,0.25)',
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+              fontSize: '0.65rem', fontWeight: 800, color: '#fff',
+              boxShadow: idx < 3 ? '0 2px 8px rgba(255,179,71,0.4)' : 'none' }}>
+              {idx + 1}
             </Box>
-          ))}
-        </>
+            <NotificationCard notification={n} onMarkRead={handleMarkRead} showScore />
+          </Box>
+        ))
       )}
 
-      {/* Snackbar */}
-      <Snackbar
-        open={Boolean(snackbar)}
-        autoHideDuration={2500}
-        onClose={() => setSnackbar('')}
-        message={snackbar}
-        anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
-      />
+      <Snackbar open={Boolean(snackbar)} autoHideDuration={2500} onClose={() => setSnackbar('')}
+        message={snackbar} anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }} />
     </Box>
   );
 }

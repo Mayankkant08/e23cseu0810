@@ -1,32 +1,39 @@
 import axios from 'axios';
+import { logInfo, logWarn, logError } from '../utils/logger';
 
-// In dev, use Vite proxy (/api → http://4.224.186.213/evaluation-service)
-// In prod, set VITE_API_BASE to the full base URL
-const BASE_URL = import.meta.env.VITE_API_BASE || '/api';
-const API_KEY  = import.meta.env.VITE_API_KEY  || '';
+const BASE_URL = '/api';
+const API_KEY  = import.meta.env.VITE_API_KEY || '';
 
 const apiClient = axios.create({
   baseURL: BASE_URL,
   timeout: 15000,
   headers: {
     'Content-Type': 'application/json',
-    ...(API_KEY && API_KEY !== 'YOUR_API_KEY_HERE'
-      ? { Authorization: `Bearer ${API_KEY}` }
-      : {}),
+    ...(API_KEY ? { Authorization: `Bearer ${API_KEY}` } : {}),
   },
 });
 
+// ── Request interceptor — log every outgoing API call ──────────────────────
+apiClient.interceptors.request.use((config) => {
+  logInfo('api', `${config.method?.toUpperCase()} ${config.url} — params: ${JSON.stringify(config.params || {})}`);
+  return config;
+});
+
+// ── Response interceptor — log success and errors ──────────────────────────
 apiClient.interceptors.response.use(
-  (r) => r,
-  (err) => {
-    const status  = err.response?.status;
-    const message = err.response?.data?.message || err.message;
-    console.error(`[API Error] ${status}: ${message}`);
-    return Promise.reject({ status, message, original: err });
+  (response) => {
+    logInfo('api', `Response ${response.status} from ${response.config.url}`);
+    return response;
+  },
+  (error) => {
+    const status  = error.response?.status;
+    const message = error.response?.data?.message || error.message;
+    logError('api', `API error ${status} on ${error.config?.url}: ${message}`);
+    return Promise.reject({ status, message, original: error });
   }
 );
 
-// ─── Mock fallback (used when API is unreachable) ──────────────────────────
+// ── Mock data fallback ─────────────────────────────────────────────────────
 function getMockNotifications(limit = 20, page = 1, type = 'All') {
   const now = Date.now();
   const all = [
@@ -51,12 +58,10 @@ function getMockNotifications(limit = 20, page = 1, type = 'All') {
     { ID: 'c1', Type: 'Placement', Message: 'Cognizant GenC hiring — apply by Friday',     Timestamp: new Date(now - 36  * 3600000).toISOString() },
     { ID: 'c2', Type: 'Event',     Message: 'Guest lecture on AI — register now',           Timestamp: new Date(now - 7   * 3600000).toISOString() },
   ];
-
   const filtered = type === 'All' ? all : all.filter(n => n.Type === type);
   const start    = (page - 1) * limit;
-  const slice    = filtered.slice(start, start + limit);
   return {
-    notifications: slice,
+    notifications: filtered.slice(start, start + limit),
     pagination: {
       currentPage: page,
       totalPages:  Math.ceil(filtered.length / limit),
@@ -67,8 +72,8 @@ function getMockNotifications(limit = 20, page = 1, type = 'All') {
 }
 
 /**
- * Fetch notifications.
- * Falls back to mock data if API is unreachable or returns non-200.
+ * Fetch notifications from the evaluation API.
+ * Falls back to mock data if API is unreachable.
  */
 export async function fetchNotifications({ page = 1, limit = 20, notification_type } = {}) {
   const params = { page, limit };
@@ -80,7 +85,7 @@ export async function fetchNotifications({ page = 1, limit = 20, notification_ty
     const response = await apiClient.get('/notifications', { params });
     return response.data;
   } catch (err) {
-    console.warn('[API] Using mock data fallback:', err.message);
+    logWarn('api', `Notification fetch failed — using mock data. Reason: ${err.message}`);
     return getMockNotifications(limit, page, notification_type || 'All');
   }
 }
