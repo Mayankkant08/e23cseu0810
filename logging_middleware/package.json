@@ -1,0 +1,12 @@
+{
+  "name": "logging-middleware",
+  "version": "1.0.0",
+  "description": "Custom logging middleware for Campus Notification Platform",
+  "main": "logger.js",
+  "scripts": {
+    "test": "node test-logger.js"
+  },
+  "dependencies": {
+    "winston": "^3.11.0"
+  }
+}
